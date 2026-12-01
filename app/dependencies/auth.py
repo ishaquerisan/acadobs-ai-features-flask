@@ -149,7 +149,14 @@ def get_current_user(
     """
     Validate Bearer JWT, confirm active session (if sessionId is in token),
     and verify user exists and is active in `users`.
+
+    Set AUTH_ENABLED=false in .env to bypass auth during development; requests
+    are then treated as a superadmin (full access to all schools).
     """
+    if os.getenv("AUTH_ENABLED", "true").strip().lower() in ("false", "0", "no", "off"):
+        logger.warning("AUTH_ENABLED=false - authentication bypassed (dev superadmin)")
+        return AuthenticatedUser(user_id=0, role="superadmin", school_id=None, name="dev-bypass")
+
     token = _extract_bearer_token(request)
     try:
         decoded = decode_jwt_token(token)
@@ -457,4 +464,133 @@ def authorize_school_recalculation(
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Forbidden: Only authorized school administrators or super administrators may recalculate scores",
+    )
+
+
+def _has_school_wide_teacher_report_permission(db: Session, user_id: int) -> bool:
+    """Check `staff_permissions` for school-wide teacher/report/AI analytics permission."""
+    row = db.execute(
+        text(
+            """
+            SELECT teachers, reports, aiAnalytics
+            FROM staff_permissions
+            WHERE user_id = :user_id
+            LIMIT 1
+            """
+        ),
+        {"user_id": user_id},
+    ).mappings().first()
+
+    if not row:
+        return False
+
+    return bool(row["teachers"] or row["reports"] or row["aiAnalytics"])
+
+
+def authorize_school_teacher_performance_read(
+    db: Session,
+    user: AuthenticatedUser,
+    school_id: int,
+) -> None:
+    """
+    Authorize school-level teacher performance listing (`GET /schools/{school_id}/teacher-performance`).
+    Allowed for superadmin, own-school admin, or own-school staff/teacher with
+    explicit `teachers` / `reports` / `aiAnalytics` permission.
+    """
+    if user.role == "superadmin":
+        return
+
+    if user.school_id != school_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Cross-school access is not permitted",
+        )
+
+    if user.role == "admin":
+        return
+
+    if user.role in ("teacher", "staff"):
+        if _has_school_wide_teacher_report_permission(db, user.user_id):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Insufficient permissions to view school-wide teacher performance",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Forbidden: You are not authorized to view teacher performance scores",
+    )
+
+
+def authorize_teacher_performance_read(
+    db: Session,
+    user: AuthenticatedUser,
+    teacher_id: int,
+) -> dict[str, Any]:
+    """
+    Authorize access to an individual teacher's performance snapshot or history.
+    Teachers may view their own scores; admins/superadmins and permitted staff may view
+    teachers within their authorized school scope.
+    """
+    teacher = db.execute(
+        text(
+            """
+            SELECT id, school_id, role, name
+            FROM users
+            WHERE id = :teacher_id
+              AND role = 'teacher'
+              AND (trash IS NULL OR trash = 0)
+            LIMIT 1
+            """
+        ),
+        {"teacher_id": teacher_id},
+    ).mappings().first()
+
+    if not teacher:
+        if user.role in ("superadmin", "admin"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Teacher not found",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: You are not authorized to view this teacher's performance",
+        )
+
+    teacher_school_id = int(teacher["school_id"])
+
+    if user.role == "superadmin":
+        return dict(teacher)
+
+    if user.school_id != teacher_school_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Cross-school access is not permitted",
+        )
+
+    if user.role == "admin":
+        return dict(teacher)
+
+    if user.role == "teacher":
+        if user.user_id == teacher_id or _has_school_wide_teacher_report_permission(
+            db, user.user_id
+        ):
+            return dict(teacher)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Teachers may only view their own performance scores",
+        )
+
+    if user.role == "staff":
+        if _has_school_wide_teacher_report_permission(db, user.user_id):
+            return dict(teacher)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Insufficient staff permissions",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Forbidden: Access denied",
     )

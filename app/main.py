@@ -9,9 +9,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.routers import academic_performance
 from app.routers import student_performance
 from app.routers import student_skills
+from app.routers import teacher_performance
 from app.services.performance_scoring.scheduler import (
     shutdown_performance_scheduler,
     start_performance_scheduler,
+)
+from app.services.teacher_performance_scoring.scheduler import (
+    shutdown_teacher_performance_scheduler,
+    start_teacher_performance_scheduler,
 )
 
 load_dotenv()
@@ -20,9 +25,11 @@ load_dotenv()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     start_performance_scheduler()
+    start_teacher_performance_scheduler()
     try:
         yield
     finally:
+        shutdown_teacher_performance_scheduler()
         shutdown_performance_scheduler()
 
 
@@ -59,6 +66,7 @@ app.add_middleware(
 app.include_router(student_skills.router)
 app.include_router(academic_performance.router)
 app.include_router(student_performance.router)
+app.include_router(teacher_performance.router)
 
 
 @app.get("/")

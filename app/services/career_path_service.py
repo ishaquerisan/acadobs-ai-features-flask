@@ -2,8 +2,9 @@ import json
 import os
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import text
+from sqlalchemy import select, text
 
+from app.models.student_career_path import StudentCareerPath
 from app.services.ai_provider import get_ai_provider
 from app.services.student_skill_service import extract_skills_by_student_id
 
@@ -160,26 +161,8 @@ Rules:
 
 # =========================================================
 # DATABASE STORAGE HELPERS (MONTHLY CACHE PER STUDENT_ID)
+# Table managed via migrations/003_create_student_career_paths.sql
 # =========================================================
-
-def ensure_career_path_table(db) -> None:
-    """
-    Ensures the `student_career_paths` table exists in the database
-    to store AI-generated career path JSON per student_id.
-    """
-    db.execute(text("""
-        CREATE TABLE IF NOT EXISTS student_career_paths (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            student_id INT NOT NULL UNIQUE,
-            school_id INT NULL,
-            career_data LONGTEXT NOT NULL,
-            generated_at DATETIME NOT NULL,
-            createdAt DATETIME NOT NULL,
-            updatedAt DATETIME NOT NULL,
-            INDEX idx_student_career_student_id (student_id)
-        )
-    """))
-    db.commit()
 
 
 def get_cached_career_path(db, student_id: int, cache_days: int = 30) -> dict | None:
@@ -188,25 +171,16 @@ def get_cached_career_path(db, student_id: int, cache_days: int = 30) -> dict | 
     and was generated within the last `cache_days` (default: 30 days / 1 month).
     Returns None if no record exists or if it is older than 1 month.
     """
-    ensure_career_path_table(db)
+    record = db.execute(
+        select(StudentCareerPath)
+        .where(StudentCareerPath.student_id == student_id)
+        .limit(1)
+    ).scalar_one_or_none()
 
-    row = db.execute(
-        text("""
-            SELECT
-                student_id,
-                career_data,
-                generated_at
-            FROM student_career_paths
-            WHERE student_id = :student_id
-            LIMIT 1
-        """),
-        {"student_id": student_id}
-    ).mappings().first()
-
-    if not row:
+    if not record:
         return None
 
-    generated_at = row["generated_at"]
+    generated_at = record.generated_at
     if isinstance(generated_at, str):
         try:
             generated_at = datetime.fromisoformat(generated_at.replace("Z", "+00:00"))
@@ -226,7 +200,7 @@ def get_cached_career_path(db, student_id: int, cache_days: int = 30) -> dict | 
     # Check if the stored result is still within the monthly window (30 days)
     if now_utc - generated_at_utc < timedelta(days=cache_days):
         try:
-            return json.loads(row["career_data"])
+            return json.loads(record.career_data)
         except (TypeError, json.JSONDecodeError):
             return None
 
@@ -243,13 +217,37 @@ def save_career_path_to_db(
     """
     Inserts or updates the student's AI career path output in `student_career_paths`.
     """
-    ensure_career_path_table(db)
-
     now_naive = generated_at_dt.astimezone(timezone.utc).replace(tzinfo=None)
     career_json_str = json.dumps(career_data, ensure_ascii=False)
 
-    db.execute(
-        text("""
+    bind = db.get_bind()
+    dialect_name = str(bind.dialect.name).lower() if bind is not None else "mysql"
+
+    if dialect_name == "sqlite":
+        upsert_sql = """
+            INSERT INTO student_career_paths (
+                student_id,
+                school_id,
+                career_data,
+                generated_at,
+                createdAt,
+                updatedAt
+            ) VALUES (
+                :student_id,
+                :school_id,
+                :career_data,
+                :generated_at,
+                :now_ts,
+                :now_ts
+            )
+            ON CONFLICT (student_id) DO UPDATE SET
+                school_id = excluded.school_id,
+                career_data = excluded.career_data,
+                generated_at = excluded.generated_at,
+                updatedAt = excluded.updatedAt
+        """
+    else:
+        upsert_sql = """
             INSERT INTO student_career_paths (
                 student_id,
                 school_id,
@@ -270,7 +268,10 @@ def save_career_path_to_db(
                 career_data = VALUES(career_data),
                 generated_at = VALUES(generated_at),
                 updatedAt = VALUES(updatedAt)
-        """),
+        """
+
+    db.execute(
+        text(upsert_sql),
         {
             "student_id": student_id,
             "school_id": school_id,
