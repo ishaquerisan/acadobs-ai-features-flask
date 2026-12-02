@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Estimated Next Exam Marks — Acadobs AI Engine</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --green-bg: #dcfce7;
+      --green-text: #166534;
+      --grey-bg: #f1f5f9;
+      --grey-text: #475569;
+      --red-bg: #fee2e2;
+      --red-text: #991b1b;
+      --amber-bg: #fef3c7;
+      --amber-text: #92400e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 12px; margin-bottom: 16px;
+    }
+    h1 { font-size: 1.5rem; margin: 0; }
+    .disclaimer {
+      background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af;
+      padding: 10px 14px; border-radius: 8px; font-size: 0.875rem; margin-bottom: 20px;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tab-btn {
+      padding: 8px 16px; border: 1px solid var(--border); background: var(--card);
+      border-radius: 8px; cursor: pointer; font-weight: 600; color: var(--muted);
+    }
+    .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; margin-bottom: 18px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .controls {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 0.75rem; font-weight: 600; color: var(--muted); text-transform: uppercase; }
+    .field input, .field select {
+      padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+      font-size: 0.9rem; min-width: 140px;
+    }
+    button.btn {
+      padding: 9px 16px; border: none; border-radius: 8px; cursor: pointer;
+      font-weight: 600; font-size: 0.9rem;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-secondary { background: #e2e8f0; color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { font-size: 0.78rem; text-transform: uppercase; color: var(--muted); background: #f8fafc; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 999px;
+      font-size: 0.75rem; font-weight: 600; text-transform: capitalize;
+    }
+    .status-improving { background: var(--green-bg); color: var(--green-text); }
+    .status-stable { background: var(--grey-bg); color: var(--grey-text); }
+    .status-declining { background: var(--red-bg); color: var(--red-text); }
+    .status-insufficient_data { background: var(--amber-bg); color: var(--amber-text); }
+    .conf-high { background: var(--green-bg); color: var(--green-text); }
+    .conf-medium { background: #e0f2fe; color: #075985; }
+    .conf-low { background: var(--grey-bg); color: var(--grey-text); }
+    .delta-pos { color: var(--green-text); font-weight: 600; }
+    .delta-neg { color: var(--red-text); font-weight: 600; }
+    .delta-flat { color: var(--grey-text); font-weight: 600; }
+    .explanation-box {
+      background: #f8fafc; border-left: 3px solid var(--primary);
+      padding: 10px 14px; border-radius: 6px; font-size: 0.875rem; margin-top: 12px;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .hidden { display: none; }
+    .error-msg { color: var(--red-text); background: var(--red-bg); padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; }
+    .muted { color: var(--muted); font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Estimated Next Exam Marks</h1>
+        <div class="muted">Subject-wise student academic progress indicator (Main Exam 35% &bull; Regular Internals 50% &bull; Homework 15%)</div>
+      </div>
+      <div class="field">
+        <label for="tokenInput">Bearer Token (optional if AUTH_ENABLED=false)</label>
+        <input id="tokenInput" type="password" placeholder="Paste JWT token..." style="min-width: 240px;" />
+      </div>
+    </header>
+
+    <div class="disclaimer">
+      <strong>Important Notice:</strong> All predicted scores shown below are <strong>Estimated Next Exam Marks</strong> derived from recent Main/Term exams, post-exam regular internal assessments, and teacher-reviewed homework. They are an academic progress indicator, not a guaranteed examination result.
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" id="tabStudent" onclick="switchTab('student')">Student View</button>
+      <button class="tab-btn" id="tabClass" onclick="switchTab('class')">Class Overview</button>
+    </div>
+
+    <div id="errorBanner" class="error-msg hidden"></div>
+
+    <!-- STUDENT VIEW -->
+    <section id="studentSection">
+      <div class="card">
+        <div class="controls">
+          <div class="field">
+            <label for="studentIdInput">Student ID</label>
+            <input id="studentIdInput" type="number" min="1" placeholder="e.g. 1" />
+          </div>
+          <div class="field">
+            <label for="studentYearInput">Academic Year (optional)</label>
+            <input id="studentYearInput" type="text" placeholder="e.g. 2025-2026" />
+          </div>
+          <button class="btn btn-primary" onclick="loadStudentPredictions()">Load Predictions</button>
+        </div>
+      </div>
+
+      <div id="studentMeta" class="card hidden"></div>
+
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Subject</th>
+              <th class="num">Last Main Exam</th>
+              <th class="num">Internal Avg</th>
+              <th class="num">Homework</th>
+              <th class="num">Estimated Next Exam Marks</th>
+              <th class="num">Change</th>
+              <th>Status</th>
+              <th>Confidence</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="studentTableBody">
+            <tr><td colspan="9" class="muted">Enter a Student ID and click Load Predictions.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="detailPanel" class="card hidden">
+        <h3 id="detailTitle" style="margin-top:0;">Subject Breakdown</h3>
+        <div id="detailExplanation" class="explanation-box"></div>
+        <div class="grid-2" style="margin-top:16px;">
+          <div>
+            <h4>Post-Exam Regular Internal Assessments</h4>
+            <table>
+              <thead><tr><th>Assessment</th><th>Date</th><th class="num">Marks</th><th class="num">%</th></tr></thead>
+              <tbody id="detailInternalsBody"></tbody>
+            </table>
+          </div>
+          <div>
+            <h4>Post-Exam Homework</h4>
+            <table>
+              <thead><tr><th>Homework</th><th>Date</th><th>Reviewed</th><th class="num">Score</th></tr></thead>
+              <tbody id="detailHomeworkBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CLASS VIEW -->
+    <section id="classSection" class="hidden">
+      <div class="card">
+        <div class="controls">
+          <div class="field">
+            <label for="classIdInput">Class ID</label>
+            <input id="classIdInput" type="number" min="1" placeholder="e.g. 61" />
+          </div>
+          <div class="field">
+            <label for="classSubjectIdInput">Subject ID (Required)</label>
+            <input id="classSubjectIdInput" type="number" min="1" placeholder="e.g. 2" />
+          </div>
+          <div class="field">
+            <label for="classStatusFilter">Progress Status</label>
+            <select id="classStatusFilter">
+              <option value="">All</option>
+              <option value="improving">Improving</option>
+              <option value="stable">Stable</option>
+              <option value="declining">Declining</option>
+              <option value="insufficient_data">Insufficient Data</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="classSearchInput">Search Student</label>
+            <input id="classSearchInput" type="text" placeholder="Name / Roll / Reg No" />
+          </div>
+          <button class="btn btn-primary" onclick="loadClassPredictions(1)">Load Class Overview</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Student</th>
+              <th>Subject</th>
+              <th class="num">Last Main Exam</th>
+              <th class="num">Internal Avg</th>
+              <th class="num">Homework</th>
+              <th class="num">Estimated Next Exam Marks</th>
+              <th class="num">Change</th>
+              <th>Status</th>
+              <th>Confidence</th>
+            </tr>
+          </thead>
+          <tbody id="classTableBody">
+            <tr><td colspan="9" class="muted">Enter a Class ID and click Load Class Overview.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function authHeaders() {
+      const token = document.getElementById("tokenInput").value.trim();
+      return token ? { "Authorization": "Bearer " + token } : {};
+    }
+    function showError(msg) {
+      const el = document.getElementById("errorBanner");
+      if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
+      el.textContent = msg;
+      el.classList.remove("hidden");
+    }
+    function switchTab(tab) {
+      document.getElementById("tabStudent").classList.toggle("active", tab === "student");
+      document.getElementById("tabClass").classList.toggle("active", tab === "class");
+      document.getElementById("studentSection").classList.toggle("hidden", tab !== "student");
+      document.getElementById("classSection").classList.toggle("hidden", tab !== "class");
+      showError("");
+    }
+    function fmtMarks(m, maxM) {
+      if (m === null || m === undefined || maxM === null || maxM === undefined) return "—";
+      return `${m}/${maxM}`;
+    }
+    function fmtPct(v) {
+      return (v === null || v === undefined) ? "N/A" : `${v}%`;
+    }
+    function fmtDelta(v) {
+      if (v === null || v === undefined) return `<span class="delta-flat">—</span>`;
+      const cls = v > 2 ? "delta-pos" : (v < -2 ? "delta-neg" : "delta-flat");
+      const sign = v > 0 ? "+" : "";
+      return `<span class="${cls}">${sign}${v} pts</span>`;
+    }
+    function statusBadge(s) {
+      const label = (s || "insufficient_data").replace("_", " ");
+      return `<span class="badge status-${s || 'insufficient_data'}">${label}</span>`;
+    }
+    function confBadge(c) {
+      return `<span class="badge conf-${c || 'low'}">${c || 'low'}</span>`;
+    }
+
+    async function loadStudentPredictions() {
+      showError("");
+      const sid = document.getElementById("studentIdInput").value.trim();
+      if (!sid) { showError("Please enter a Student ID."); return; }
+      const yr = document.getElementById("studentYearInput").value.trim();
+      const qs = yr ? `?academic_year=${encodeURIComponent(yr)}` : "";
+      const res = await fetch(`/api/v1/students/${sid}/next-exam-predictions${qs}`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) { showError(data.detail || "Failed to load predictions"); return; }
+
+      const meta = document.getElementById("studentMeta");
+      meta.classList.remove("hidden");
+      meta.innerHTML = `<strong>${data.student.full_name}</strong> (Roll #${data.student.roll_number ?? "—"}, Class: ${data.student.classname ?? "—"}) &bull; Academic Year: <strong>${data.academic_year ?? "—"}</strong>`;
+
+      const tbody = document.getElementById("studentTableBody");
+      if (!data.predictions || !data.predictions.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="muted">No subject predictions available for this student.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.predictions.map(p => `
+        <tr>
+          <td><strong>${p.subject_name}</strong></td>
+          <td class="num">${p.baseline_exam ? fmtMarks(p.baseline_exam.marks_obtained, p.baseline_exam.max_marks) : "—"}</td>
+          <td class="num">${fmtPct(p.regular_internal?.average_percentage)}</td>
+          <td class="num">${fmtPct(p.homework?.score_percentage)}</td>
+          <td class="num"><strong>${fmtMarks(p.predicted_marks, p.predicted_max_marks)}</strong></td>
+          <td class="num">${fmtDelta(p.expected_change)}</td>
+          <td>${statusBadge(p.progress_status)}</td>
+          <td>${confBadge(p.confidence_level)}</td>
+          <td><button class="btn btn-secondary" style="padding:4px 10px;font-size:0.8rem;" onclick="loadSubjectDetail(${sid}, ${p.subject_id})">Inspect</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function recalculateStudent() {
+      showError("");
+      const sid = document.getElementById("studentIdInput").value.trim();
+      if (!sid) { showError("Please enter a Student ID."); return; }
+      const res = await fetch(`/api/v1/students/${sid}/next-exam-predictions/recalculate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) { showError(data.detail || "Recalculation failed"); return; }
+      await loadStudentPredictions();
+    }
+
+    async function loadSubjectDetail(studentId, subjectId) {
+      showError("");
+      const res = await fetch(`/api/v1/students/${studentId}/subjects/${subjectId}/next-exam-prediction`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) { showError(data.detail || "Failed to load subject detail"); return; }
+      const p = data.prediction;
+      if (!p) return;
+
+      document.getElementById("detailPanel").classList.remove("hidden");
+      document.getElementById("detailTitle").textContent = `${p.subject_name} — Estimated Next Exam Marks Breakdown`;
+      document.getElementById("detailExplanation").textContent = p.explanation || "";
+
+      const internals = p.calculation_details?.regular_internal?.assessments || [];
+      document.getElementById("detailInternalsBody").innerHTML = internals.length
+        ? internals.map(a => `<tr><td>${a.internal_name}</td><td>${a.assessment_date}</td><td class="num">${a.marks_obtained}/${a.max_marks}</td><td class="num">${a.normalized_percentage}%</td></tr>`).join("")
+        : `<tr><td colspan="4" class="muted">No post-exam regular internal assessments.</td></tr>`;
+
+      const hws = p.calculation_details?.homework?.items || [];
+      document.getElementById("detailHomeworkBody").innerHTML = hws.length
+        ? hws.map(h => `<tr><td>${h.title || ("Homework #" + h.homework_id)}</td><td>${h.effective_date}</td><td>${h.reviewed ? "Yes" : "Pending"}</td><td class="num">${h.normalized_percentage !== null ? (h.normalized_percentage + "%") : "—"}</td></tr>`).join("")
+        : `<tr><td colspan="4" class="muted">No post-exam homework records.</td></tr>`;
+    }
+
+    async function loadClassPredictions(page) {
+      showError("");
+      const cid = document.getElementById("classIdInput").value.trim();
+      const sid = document.getElementById("classSubjectIdInput").value.trim();
+      if (!cid || !sid) { showError("Please enter both Class ID and Subject ID."); return; }
+      const params = new URLSearchParams({ subject_id: sid, page: String(page || 1), page_size: "50" });
+      const st = document.getElementById("classStatusFilter").value;
+      const q = document.getElementById("classSearchInput").value.trim();
+      if (st) params.set("progress_status", st);
+      if (q) params.set("search", q);
+
+      const res = await fetch(`/api/v1/classes/${cid}/next-exam-predictions?${params.toString()}`, { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) { showError(data.detail || "Failed to load class predictions"); return; }
+
+      const tbody = document.getElementById("classTableBody");
+      if (!data.items || !data.items.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="muted">No predictions found for this class and filter.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.items.map(r => `
+        <tr>
+          <td><strong>${r.student_name}</strong> <span class="muted">(#${r.roll_number ?? "—"})</span></td>
+          <td>${r.subject_name}</td>
+          <td class="num">${fmtMarks(r.baseline_marks, r.baseline_max_marks)}</td>
+          <td class="num">${fmtPct(r.regular_internal_average)}</td>
+          <td class="num">${fmtPct(r.homework_score)}</td>
+          <td class="num"><strong>${fmtMarks(r.predicted_marks, r.predicted_max_marks)}</strong></td>
+          <td class="num">${fmtDelta(r.expected_change)}</td>
+          <td>${statusBadge(r.progress_status)}</td>
+          <td>${confBadge(r.confidence_level)}</td>
+        </tr>
+      `).join("");
+    }
+  </script>
+</body>
+</html>

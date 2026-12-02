@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.routers import academic_performance
 from app.routers import homework_analytics
+from app.routers import next_exam_prediction
 from app.routers import student_performance
 from app.routers import student_skills
 from app.routers import teacher_performance
@@ -69,6 +70,7 @@ app.include_router(academic_performance.router)
 app.include_router(student_performance.router)
 app.include_router(teacher_performance.router)
 app.include_router(homework_analytics.router)
+app.include_router(next_exam_prediction.router)
 
 
 @app.get("/")

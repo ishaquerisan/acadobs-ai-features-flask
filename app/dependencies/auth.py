@@ -594,3 +594,87 @@ def authorize_teacher_performance_read(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Forbidden: Access denied",
     )
+
+
+def authorize_class_predictions_read(
+    db: Session,
+    user: AuthenticatedUser,
+    class_id: int,
+) -> dict[str, Any]:
+    """
+    Authorize access to class-wide next-exam predictions (`GET /api/v1/classes/{class_id}/next-exam-predictions`).
+
+    Enforces school isolation and role boundaries:
+    - superadmin: any active class
+    - admin: own school only
+    - teacher: own school, assigned homeroom/timetable class (or school-wide `staff_permissions`)
+    - staff: own school only with explicit `staff_permissions` (`students`/`reports`/`aiAnalytics`)
+    - guardian/driver: forbidden (403)
+    """
+    class_row = db.execute(
+        text(
+            """
+            SELECT id, school_id, classname, year, division
+            FROM classes
+            WHERE id = :class_id
+              AND (trash IS NULL OR trash = 0)
+            LIMIT 1
+            """
+        ),
+        {"class_id": int(class_id)},
+    ).mappings().first()
+
+    if not class_row:
+        if user.role in ("guardian", "driver"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: You are not authorized to view class-wide predictions",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Class not found",
+        )
+
+    class_school_id = int(class_row["school_id"])
+
+    if user.role == "superadmin":
+        return dict(class_row)
+
+    if user.role in ("guardian", "driver"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: You are not authorized to view class-wide predictions",
+        )
+
+    if user.school_id != class_school_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Cross-school access is not permitted",
+        )
+
+    if user.role == "admin":
+        return dict(class_row)
+
+    if user.role == "teacher":
+        if _has_school_wide_student_permission(db, user.user_id):
+            return dict(class_row)
+        allowed_classes = get_teacher_accessible_class_ids(db, user.user_id, class_school_id)
+        if int(class_id) in allowed_classes:
+            return dict(class_row)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Teacher is not assigned to this class",
+        )
+
+    if user.role == "staff":
+        if _has_school_wide_student_permission(db, user.user_id):
+            return dict(class_row)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Insufficient staff permissions",
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Forbidden: Access denied",
+    )
