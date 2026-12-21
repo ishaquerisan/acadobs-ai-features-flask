@@ -9,14 +9,18 @@ import time
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.config.teacher_scoring_config import TeacherScoringConfig, load_teacher_scoring_config
-from app.services.performance_scoring.academic_year import month_bounds
+from app.services.performance_scoring.academic_year import (
+    AcademicYearResolutionError,
+    month_bounds,
+)
 from app.services.performance_scoring.snapshot_service import (
     SchoolInactiveError,
     SchoolNotFoundError,
@@ -878,8 +882,14 @@ def get_school_teacher_scores(
     sort_by: str = "overall_score",
     sort_order: str = "desc",
     calculation_status: Optional[str] = None,
+    auto_generate_if_missing: bool = True,
 ) -> Dict[str, Any]:
-    """Paginated read-only retrieval of saved teacher performance snapshots for a school."""
+    """Paginated retrieval of saved teacher performance snapshots for a school.
+
+    When `score_month` is explicitly requested and no snapshots exist for that
+    month yet (and it is not in the future), automatically generates the month's
+    snapshots on demand if `auto_generate_if_missing=True`.
+    """
     if page < 1:
         raise ValueError("page must be >= 1")
     if page_size < 1 or page_size > 100:
@@ -895,6 +905,56 @@ def get_school_teacher_scores(
     resolved_month: Optional[date] = None
     if score_month is not None:
         resolved_month, _ = month_bounds(score_month)
+        if auto_generate_if_missing:
+            cfg = load_teacher_scoring_config()
+            current_month = datetime.now(ZoneInfo(cfg.scheduler_timezone)).date().replace(day=1)
+            if resolved_month <= current_month:
+                try:
+                    existing_month_count = int(
+                        db.execute(
+                            text(
+                                """
+                                SELECT COUNT(*)
+                                FROM teacher_performance_scores
+                                WHERE school_id = :school_id
+                                  AND score_month = :score_month
+                                """
+                            ),
+                            {"school_id": school_id, "score_month": resolved_month},
+                        ).scalar()
+                        or 0
+                    )
+                except (ProgrammingError, OperationalError) as exc:
+                    if _is_missing_table_error(exc):
+                        logger.warning(
+                            "teacher_performance_scores table missing; returning empty school scores"
+                        )
+                        return _empty_school_teacher_scores_payload(
+                            school_id, resolved_month, academic_year, page, page_size
+                        )
+                    raise
+                if existing_month_count == 0:
+                    try:
+                        generate_school_teacher_scores(
+                            db=db,
+                            school_id=school_id,
+                            score_month=resolved_month,
+                            force_recalculate=False,
+                            config=cfg,
+                        )
+                    except (SchoolNotFoundError, SchoolInactiveError, AcademicYearResolutionError) as exc:
+                        logger.warning(
+                            "Auto-generation skipped for school_id=%s, score_month=%s: %s",
+                            school_id,
+                            resolved_month,
+                            exc,
+                        )
+                    except (ProgrammingError, OperationalError) as exc:
+                        if _is_missing_table_error(exc):
+                            return _empty_school_teacher_scores_payload(
+                                school_id, resolved_month, academic_year, page, page_size
+                            )
+                        raise
     else:
         latest_clauses = ["school_id = :school_id"]
         latest_params: Dict[str, Any] = {"school_id": school_id}
@@ -1224,6 +1284,7 @@ def get_teacher_performance_score(
     teacher_id: int,
     score_month: Optional[date | str] = None,
     academic_year: Optional[str] = None,
+    auto_generate_if_missing: bool = True,
 ) -> Dict[str, Any]:
     """Retrieve complete saved snapshot, dashboard breakdown, audit metadata, and history.
 
@@ -1301,6 +1362,51 @@ def get_teacher_performance_score(
                 message="Insufficient data: teacher performance scoring data is not yet available.",
             )
         raise
+
+    if not row and auto_generate_if_missing and normalized_month is not None:
+        cfg = load_teacher_scoring_config()
+        current_month = datetime.now(ZoneInfo(cfg.scheduler_timezone)).date().replace(day=1)
+        if normalized_month <= current_month:
+            try:
+                generate_school_teacher_scores(
+                    db=db,
+                    school_id=int(teacher["school_id"]),
+                    score_month=normalized_month,
+                    force_recalculate=False,
+                    config=cfg,
+                    teacher_ids=[teacher_id],
+                )
+                row = db.execute(
+                    text(
+                        f"""
+                        SELECT
+                            tps.*,
+                            u.name AS teacher_name,
+                            u.email AS teacher_email,
+                            sc.name AS school_name
+                        FROM teacher_performance_scores tps
+                        INNER JOIN users u ON u.id = tps.teacher_id
+                        INNER JOIN schools sc ON sc.id = tps.school_id
+                        WHERE {' AND '.join(where_clauses)}
+                        ORDER BY tps.score_month DESC, tps.calculated_at DESC
+                        LIMIT 1
+                        """
+                    ),
+                    params,
+                ).mappings().first()
+            except (
+                SchoolNotFoundError,
+                SchoolInactiveError,
+                AcademicYearResolutionError,
+                ProgrammingError,
+                OperationalError,
+            ) as exc:
+                logger.warning(
+                    "Auto-generation skipped for teacher_id=%s, score_month=%s: %s",
+                    teacher_id,
+                    normalized_month,
+                    exc,
+                )
 
     if not row:
         return _build_insufficient_data_teacher_detail(
