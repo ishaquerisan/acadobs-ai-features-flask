@@ -157,8 +157,8 @@ class TeacherHistoryItem(BaseModel):
 class TeacherPerformanceDetailData(BaseModel):
     teacher: TeacherIdentity
     school: SchoolSummary
-    academic_year: str
-    score_month: date
+    academic_year: Optional[str] = None
+    score_month: Optional[date] = None
     period_start: Optional[date] = None
     period_end: Optional[date] = None
     overall_score: Optional[float] = None
@@ -172,7 +172,8 @@ class TeacherPerformanceDetailData(BaseModel):
     monthly_history: List[TeacherHistoryItem] = Field(default_factory=list)
     calculation_status: str
     calculation_version: Optional[str] = None
-    calculated_at: datetime
+    calculated_at: Optional[datetime] = None
+    message: Optional[str] = None
 
 
 class TeacherPerformanceDetailResponse(BaseModel):

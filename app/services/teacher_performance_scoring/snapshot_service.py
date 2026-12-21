@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
 
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.orm import Session
 
 from app.config.teacher_scoring_config import TeacherScoringConfig, load_teacher_scoring_config
@@ -710,6 +711,160 @@ def generate_school_teacher_scores(
     }
 
 
+def _is_missing_table_error(exc: Exception) -> bool:
+    """Return True if a SQLAlchemy DB error indicates a missing table (MySQL 1146 / SQLite)."""
+    msg = str(exc).lower()
+    return (
+        "1146" in msg
+        or "doesn't exist" in msg
+        or "does not exist" in msg
+        or "no such table" in msg
+    )
+
+
+def _build_insufficient_data_teacher_detail(
+    teacher: Mapping[str, Any],
+    *,
+    score_month: Optional[date] = None,
+    academic_year: Optional[str] = None,
+    reason: str = "no_performance_snapshot_available",
+    message: str = "Insufficient data: no monthly performance score has been generated for this teacher yet.",
+) -> Dict[str, Any]:
+    """Build a valid `insufficient_data` detail payload when a teacher has no stored snapshot yet."""
+    cfg = load_teacher_scoring_config()
+    configured_map = dict(cfg.component_weights)
+
+    components_breakdown: Dict[str, Any] = {}
+    unavailable_components: List[Dict[str, Any]] = []
+    component_availability: Dict[str, Any] = {}
+
+    for k in COMPONENT_KEYS:
+        components_breakdown[k] = {
+            "score": None,
+            "contribution": None,
+            "configured_weight": configured_map.get(k),
+            "effective_weight": 0.0,
+            "available": False,
+            "state": "missing_data",
+            "reason": reason,
+            "details": {},
+        }
+        unavailable_components.append(
+            {
+                "component": k,
+                "state": "missing_data",
+                "reason": reason,
+                "configured_weight": configured_map.get(k),
+            }
+        )
+        component_availability[k] = {
+            "available": False,
+            "state": "missing_data",
+            "reason": reason,
+        }
+
+    return {
+        "teacher": {
+            "id": int(teacher["id"]),
+            "name": teacher["name"],
+            "email": teacher.get("email"),
+            "school_id": int(teacher["school_id"]),
+            "comparison_group": None,
+            "homeroom_class_id": None,
+            "assigned_class_ids": [],
+            "assigned_subject_ids": [],
+        },
+        "school": {
+            "id": int(teacher["school_id"]),
+            "name": teacher.get("school_name"),
+        },
+        "academic_year": academic_year,
+        "score_month": score_month,
+        "period_start": None,
+        "period_end": None,
+        "overall_score": None,
+        "rank_in_school": None,
+        "rank_in_comparison_group": None,
+        "components": components_breakdown,
+        "dashboard_summary": {
+            "duties": {
+                "eligible_count": 0,
+                "completed_count": 0,
+                "on_time_count": 0,
+                "late_count": 0,
+                "pending_excluded_count": 0,
+                "overdue_count": 0,
+                "items": [],
+            },
+            "academic_activity": {
+                "assessment_count": 0,
+                "valid_mark_rows": 0,
+                "expected_exam_count": 0,
+                "fulfilled_exam_count": 0,
+            },
+            "homework_activity": {
+                "homework_count": 0,
+                "submitted_count": 0,
+                "reviewed_count": 0,
+            },
+            "attendance_activity": {
+                "session_count": 0,
+                "covered_days": 0,
+                "expected_days": 0,
+            },
+            "achievement_activity": {
+                "achievement_count": 0,
+                "class_level_count": 0,
+                "avg_quality_score": None,
+            },
+            "parent_communication_activity": {
+                "parent_queries_count": 0,
+                "responded_queries_count": 0,
+                "outbound_messages_count": 0,
+                "parent_notes_count": 0,
+            },
+            "unavailable_components": unavailable_components,
+            "deduction_reasons": [],
+        },
+        "effective_weights": {
+            "configured": configured_map,
+            "effective": {k: 0.0 for k in COMPONENT_KEYS},
+        },
+        "component_availability": component_availability,
+        "component_details": {"reason": reason},
+        "monthly_history": [],
+        "calculation_status": "insufficient_data",
+        "calculation_version": cfg.calculation_version,
+        "calculated_at": None,
+        "message": message,
+    }
+
+
+def _empty_school_teacher_scores_payload(
+    school_id: int,
+    score_month: Optional[date],
+    academic_year: Optional[str],
+    page: int,
+    page_size: int,
+) -> Dict[str, Any]:
+    return {
+        "success": True,
+        "school_id": school_id,
+        "score_month": score_month,
+        "academic_year": academic_year,
+        "pagination": {
+            "page": page,
+            "page_size": page_size,
+            "total_records": 0,
+            "total_pages": 0,
+            "has_next": False,
+            "has_previous": page > 1,
+        },
+        "total_records": 0,
+        "items": [],
+    }
+
+
 def get_school_teacher_scores(
     db: Session,
     school_id: int,
@@ -746,32 +901,27 @@ def get_school_teacher_scores(
         if academic_year:
             latest_clauses.append("academic_year = :academic_year")
             latest_params["academic_year"] = academic_year.strip()
-        latest_row = db.execute(
-            text(
-                f"SELECT MAX(score_month) AS latest_month FROM teacher_performance_scores "
-                f"WHERE {' AND '.join(latest_clauses)}"
-            ),
-            latest_params,
-        ).mappings().first()
+        try:
+            latest_row = db.execute(
+                text(
+                    f"SELECT MAX(score_month) AS latest_month FROM teacher_performance_scores "
+                    f"WHERE {' AND '.join(latest_clauses)}"
+                ),
+                latest_params,
+            ).mappings().first()
+        except (ProgrammingError, OperationalError) as exc:
+            if _is_missing_table_error(exc):
+                logger.warning("teacher_performance_scores table missing; returning empty school scores")
+                return _empty_school_teacher_scores_payload(
+                    school_id, None, academic_year, page, page_size
+                )
+            raise
         resolved_month = _to_date(latest_row["latest_month"]) if latest_row else None
 
     if resolved_month is None:
-        return {
-            "success": True,
-            "school_id": school_id,
-            "score_month": None,
-            "academic_year": academic_year,
-            "pagination": {
-                "page": page,
-                "page_size": page_size,
-                "total_records": 0,
-                "total_pages": 0,
-                "has_next": False,
-                "has_previous": page > 1,
-            },
-            "total_records": 0,
-            "items": [],
-        }
+        return _empty_school_teacher_scores_payload(
+            school_id, None, academic_year, page, page_size
+        )
 
     where_clauses = [
         "tps.school_id = :school_id",
@@ -845,20 +995,28 @@ def get_school_teacher_scores(
         )
 
     where_sql = " AND ".join(where_clauses)
-    total_records = int(
-        db.execute(
-            text(
-                f"""
-                SELECT COUNT(*)
-                FROM teacher_performance_scores tps
-                INNER JOIN users u ON u.id = tps.teacher_id
-                WHERE {where_sql}
-                """
-            ),
-            params,
-        ).scalar()
-        or 0
-    )
+    try:
+        total_records = int(
+            db.execute(
+                text(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM teacher_performance_scores tps
+                    INNER JOIN users u ON u.id = tps.teacher_id
+                    WHERE {where_sql}
+                    """
+                ),
+                params,
+            ).scalar()
+            or 0
+        )
+    except (ProgrammingError, OperationalError) as exc:
+        if _is_missing_table_error(exc):
+            logger.warning("teacher_performance_scores table missing; returning empty school scores")
+            return _empty_school_teacher_scores_payload(
+                school_id, resolved_month, academic_year, page, page_size
+            )
+        raise
     total_pages = math.ceil(total_records / page_size) if total_records > 0 else 0
     offset = (page - 1) * page_size
 
@@ -987,18 +1145,25 @@ def get_teacher_performance_history(
         where_clauses.append("tps.academic_year = :academic_year")
         params["academic_year"] = academic_year.strip()
 
-    rows = db.execute(
-        text(
-            f"""
-            SELECT tps.*
-            FROM teacher_performance_scores tps
-            WHERE {' AND '.join(where_clauses)}
-            ORDER BY tps.score_month ASC, tps.calculated_at DESC
-            LIMIT :limit
-            """
-        ),
-        params,
-    ).mappings().all()
+    try:
+        rows = db.execute(
+            text(
+                f"""
+                SELECT tps.*
+                FROM teacher_performance_scores tps
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY tps.score_month ASC, tps.calculated_at DESC
+                LIMIT :limit
+                """
+            ),
+            params,
+        ).mappings().all()
+    except (ProgrammingError, OperationalError) as exc:
+        if _is_missing_table_error(exc):
+            logger.warning("teacher_performance_scores table missing; returning empty teacher history")
+            rows = []
+        else:
+            raise
 
     history_items: List[Dict[str, Any]] = []
     prev_score: Optional[float] = None
@@ -1060,7 +1225,30 @@ def get_teacher_performance_score(
     score_month: Optional[date | str] = None,
     academic_year: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Retrieve complete saved snapshot, dashboard breakdown, audit metadata, and history."""
+    """Retrieve complete saved snapshot, dashboard breakdown, audit metadata, and history.
+
+    Handles lack-of-data gracefully: if the teacher exists in `users` but has no saved
+    performance snapshot yet (or the snapshot table has not been initialized yet), returns
+    a structured `insufficient_data` response instead of raising a 404/500 error.
+    """
+    teacher = db.execute(
+        text(
+            """
+            SELECT u.id, u.name, u.email, u.school_id, sc.name AS school_name
+            FROM users u
+            INNER JOIN schools sc ON sc.id = u.school_id
+            WHERE u.id = :teacher_id
+              AND u.role = 'teacher'
+              AND (u.trash IS NULL OR u.trash = 0)
+            LIMIT 1
+            """
+        ),
+        {"teacher_id": teacher_id},
+    ).mappings().first()
+
+    if not teacher:
+        raise LookupError(f"Teacher with id={teacher_id} not found")
+
     where_clauses = [
         "tps.teacher_id = :teacher_id",
         "u.id = :teacher_id",
@@ -1070,6 +1258,7 @@ def get_teacher_performance_score(
     ]
     params: Dict[str, Any] = {"teacher_id": teacher_id}
 
+    normalized_month: Optional[date] = None
     if score_month is not None:
         normalized_month, _ = month_bounds(score_month)
         where_clauses.append("tps.score_month = :score_month")
@@ -1079,29 +1268,55 @@ def get_teacher_performance_score(
         where_clauses.append("tps.academic_year = :academic_year")
         params["academic_year"] = academic_year.strip()
 
-    row = db.execute(
-        text(
-            f"""
-            SELECT
-                tps.*,
-                u.name AS teacher_name,
-                u.email AS teacher_email,
-                sc.name AS school_name
-            FROM teacher_performance_scores tps
-            INNER JOIN users u ON u.id = tps.teacher_id
-            INNER JOIN schools sc ON sc.id = tps.school_id
-            WHERE {' AND '.join(where_clauses)}
-            ORDER BY tps.score_month DESC, tps.calculated_at DESC
-            LIMIT 1
-            """
-        ),
-        params,
-    ).mappings().first()
+    try:
+        row = db.execute(
+            text(
+                f"""
+                SELECT
+                    tps.*,
+                    u.name AS teacher_name,
+                    u.email AS teacher_email,
+                    sc.name AS school_name
+                FROM teacher_performance_scores tps
+                INNER JOIN users u ON u.id = tps.teacher_id
+                INNER JOIN schools sc ON sc.id = tps.school_id
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY tps.score_month DESC, tps.calculated_at DESC
+                LIMIT 1
+                """
+            ),
+            params,
+        ).mappings().first()
+    except (ProgrammingError, OperationalError) as exc:
+        if _is_missing_table_error(exc):
+            logger.warning(
+                "teacher_performance_scores table missing when reading teacher_id=%s; returning insufficient_data",
+                teacher_id,
+            )
+            return _build_insufficient_data_teacher_detail(
+                teacher,
+                score_month=normalized_month,
+                academic_year=academic_year.strip() if academic_year else None,
+                reason="performance_table_not_initialized",
+                message="Insufficient data: teacher performance scoring data is not yet available.",
+            )
+        raise
 
     if not row:
-        raise LookupError(
-            f"No performance score snapshot found for teacher_id={teacher_id}"
-            + (f" and score_month={params.get('score_month')}" if "score_month" in params else "")
+        return _build_insufficient_data_teacher_detail(
+            teacher,
+            score_month=normalized_month,
+            academic_year=academic_year.strip() if academic_year else None,
+            reason="no_performance_snapshot_available",
+            message=(
+                f"Insufficient data: no performance score snapshot found for teacher_id={teacher_id}"
+                + (
+                    f" and score_month={normalized_month.isoformat()}"
+                    if normalized_month is not None
+                    else ""
+                )
+                + "."
+            ),
         )
 
     eff_weights = _parse_json_column(row["effective_weights"]) or {}

@@ -1505,3 +1505,39 @@ def test_academic_attendance_progress_and_scheduler_previous_month(db_session):
     assert job_res["status"] == "completed"
     assert job_res["succeeded_schools"] == 2
     assert job_res["failed_schools_count"] == 0
+
+
+def test_lack_of_data_no_snapshot_and_missing_table(db_session):
+    """Gracefully returns insufficient_data / empty payloads when no snapshot exists or table is missing."""
+    _seed_multi_school_teacher_dataset(db_session)
+
+    # 1. Existing teacher with NO snapshot calculated yet -> insufficient_data (not 404/500)
+    detail = get_teacher_performance_score(db_session, teacher_id=10)
+    assert detail["calculation_status"] == "insufficient_data"
+    assert detail["overall_score"] is None
+    assert detail["rank_in_school"] is None
+    assert detail["monthly_history"] == []
+    assert detail["message"] is not None
+
+    hist = get_teacher_performance_history(db_session, teacher_id=10)
+    assert hist["history"] == []
+    assert hist["trend_summary"]["total_snapshots"] == 0
+
+    school_list = get_school_teacher_scores(db_session, school_id=1)
+    assert school_list["total_records"] == 0
+    assert school_list["items"] == []
+
+    # 2. Missing teacher_performance_scores table -> graceful insufficient_data / empty (not 500)
+    db_session.execute(text("DROP TABLE teacher_performance_scores"))
+    db_session.commit()
+
+    detail_missing = get_teacher_performance_score(db_session, teacher_id=10)
+    assert detail_missing["calculation_status"] == "insufficient_data"
+    assert detail_missing["overall_score"] is None
+
+    hist_missing = get_teacher_performance_history(db_session, teacher_id=10)
+    assert hist_missing["history"] == []
+
+    school_missing = get_school_teacher_scores(db_session, school_id=1)
+    assert school_missing["total_records"] == 0
+    assert school_missing["items"] == []
